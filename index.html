@@ -2052,25 +2052,35 @@ async function zaloCheck() {
   zlBusy = false; return false;
 }
 async function zaloLinked(chatId) {
-  clearInterval(zlTimer); zlTimer = null; zlCode = null;
+  clearInterval(zlTimer); zlTimer = null; zlCode = null; try { closeBk(); } catch {}
   myData.zalo_chat_id = chatId; updZaloBtn();
   try { collectForm(); await persist(); toast('✔ Đã kết nối thông báo Zalo', '#059669'); }
   catch (e) { toast('Lỗi lưu: ' + (e.code || e.message), '#dc2626'); }
   zaloSend(chatId, `✅ Đã liên kết thông báo Zalo với "${myData.name || (me && me.name) || 'tài khoản của bạn'}" trên VIỆT PHOTO BOOKING. Khi có khách đặt lịch, bạn sẽ nhận tin nhắn tại đây.`);
 }
+const zaloHasLink = () => ZALO_BOT_LINK && !/DAN_LINK/.test(ZALO_BOT_LINK);
+function zaloCopy() {
+  const cmd = '/start ' + zlCode;
+  const done = () => toast('Đã sao chép: ' + cmd, '#059669');
+  try { navigator.clipboard.writeText(cmd).then(done, () => zaloSelect()); } catch { zaloSelect(); }
+}
+function zaloSelect() { const e = $('#zl-cmd'); if (e) { e.select(); try { document.execCommand('copy'); } catch {} } }
+function zaloOpen() { window.open(ZALO_BOT_LINK, '_blank', 'noopener'); }
+function zaloStop() { clearInterval(zlTimer); zlTimer = null; zlCode = null; closeBk(); }
 function zaloConnect() {
   if (!me || !myData) return;
   if (!zaloReady()) return toast('Chưa khai báo ZALO_BOT_TOKEN trong file', '#dc2626');
-  if (/DAN_LINK/.test(ZALO_BOT_LINK)) return toast('Chưa khai báo ZALO_BOT_LINK trong file', '#dc2626');
   if (myData.zalo_chat_id && !confirm('Liên kết lại với tài khoản Zalo khác?')) return;
   zlCode = 'PB' + Math.random().toString(36).slice(2, 8).toUpperCase();
   const cmd = '/start ' + zlCode;
-  try { navigator.clipboard.writeText(cmd); } catch {}
-  window.open(ZALO_BOT_LINK + (ZALO_BOT_LINK.includes('?') ? '&' : '?') + 'start=' + encodeURIComponent(zlCode), '_blank', 'noopener');
-  toast(`Gửi tin "${cmd}" cho Bot Zalo (đã sao chép sẵn)`, '#0068ff');
-  zlDeadline = Date.now() + 60000; clearInterval(zlTimer);
+  openBkM(`<div class="bk-hd"><b>Kết nối thông báo Zalo</b><button onclick="zaloStop()"><i class="fa fa-xmark"></i></button></div>
+    <div class="fg"><label>Gửi tin nhắn này cho Bot Zalo</label>
+      <input id="zl-cmd" readonly value="${cmd}" onclick="this.select()" style="font-size:18px;font-weight:800;text-align:center;letter-spacing:.5px"></div>
+    <div class="bk-a"><button class="btn" style="background:#0068ff;color:#fff" onclick="zaloCopy()">Sao chép</button>${zaloHasLink() ? '<button class="btn" style="background:#0068ff;color:#fff" onclick="zaloOpen()">Mở Bot Zalo</button>' : ''}</div>`);
+  zaloCopy();
+  zlDeadline = Date.now() + 180000; clearInterval(zlTimer);
   zlTimer = setInterval(() => {
-    if (Date.now() > zlDeadline) { clearInterval(zlTimer); zlTimer = null; zlCode = null; toast('Chưa nhận được tin nhắn — bấm nút để thử lại', '#d97706'); return; }
+    if (Date.now() > zlDeadline) { clearInterval(zlTimer); zlTimer = null; zlCode = null; closeBk(); toast('Chưa nhận được tin nhắn — bấm nút để thử lại', '#d97706'); return; }
     zaloCheck();
   }, 3000);
 }
