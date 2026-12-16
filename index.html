@@ -528,6 +528,11 @@ a.btnp,a.btnl{text-decoration:none}
 }
 .zl-btn{width:100%;padding:13px;border:none;border-radius:12px;background:#0068ff;color:#fff;font-weight:800;font-size:14px;cursor:pointer;margin:6px 0 14px;font-family:inherit}
 .zl-btn.ok{background:#16a34a}
+
+/* chống copy ảnh + chữ bản quyền @tên shop mờ cắt ngang giữa ảnh */
+.ss[data-wm]::after,.ph[data-wm]::after,#lb-wrap[data-wm]::after{content:attr(data-wm);position:absolute;left:0;right:0;top:50%;text-align:center;transform:translateY(-50%) rotate(-18deg);color:rgba(255,255,255,.5);font-weight:600;font-size:clamp(11px,1.5vw,15px);letter-spacing:.4px;white-space:nowrap;text-shadow:0 0 3px rgba(0,0,0,.45);pointer-events:none;z-index:3;user-select:none;-webkit-user-select:none}
+#lb-wrap[data-wm]::after{font-size:clamp(13px,1.8vw,20px)}
+.ss img,.ph img,#lb-img,.alb-cv img{-webkit-user-drag:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 </style>
 </head>
 <body>
@@ -747,7 +752,7 @@ a.btnp,a.btnl{text-decoration:none}
 <input type="file" id="file-ph" accept="image/*" multiple hidden onchange="onPhotoFiles(this)">
 
 <script>
-const ZALO_BOT_LINK  = "https://zalo.me/2144590182337444851";   // link chat với Bot Zalo của bạn
+const ZALO_BOT_LINK  = "https://zalo.me/DAN_LINK_BOT_CUA_BAN";   // link chat với Bot Zalo của bạn
 const ZALO_WORKER    = "https://viet-photo-bot.pr-hongvn.workers.dev";   // Cloudflare Worker cầu nối Zalo Bot
 /* ══════════════════════════════════════════════════════════════
    CẤU HÌNH — dán thông tin Firebase + ImgBB của bạn vào đây.
@@ -1148,7 +1153,7 @@ function renderDetail() {
       ${albs.length ? `<div class="alb-grid">${albs.map((a, i) => {
         const c = coverOf(a);
         return `<div class="alb" onclick="openAlbum(${i})">
-          <div class="alb-cv">${c ? `<div class="ss" data-id="${esc(p.id)}" data-al="${i}"><img class="on" src="${esc(safeUrl(c.t || c.u))}" alt=""><img alt=""></div>` : ''}<span class="alb-n"><i class="fa fa-image"></i> ${(a.photos || []).length}</span></div>
+          <div class="alb-cv">${c ? `<div class="ss" data-id="${esc(p.id)}" data-al="${i}" data-wm="@${esc(p.name)}"><img class="on" src="${esc(safeUrl(c.t || c.u))}" alt=""><img alt=""></div>` : ''}<span class="alb-n"><i class="fa fa-image"></i> ${(a.photos || []).length}</span></div>
           <div class="alb-t">${esc(a.title || 'Album')}</div></div>`;
       }).join('')}</div>` : `<div class="empty" style="padding:24px"><i class="fa fa-images"></i>Chưa có album</div>`}
     </div>
@@ -1176,10 +1181,10 @@ function openAlbum(i) {
   $('#a-bt').textContent = `${a.title || 'Album'} · ${curPro.name}`;
   const ph = a.photos || [];
   $('#a-body').innerHTML = (a.desc ? `<div class="al-desc">${esc(a.desc)}</div>` : '') +
-    `<div class="ph-grid">${ph.map((x, j) => `<div class="ph" onclick="lbOpenAlbum(${j})"><img src="${esc(safeUrl(x.t || x.u))}" loading="lazy" alt=""></div>`).join('')}</div>`;
+    `<div class="ph-grid">${ph.map((x, j) => `<div class="ph" data-wm="@${esc(curPro.name)}" onclick="lbOpenAlbum(${j})"><img src="${esc(safeUrl(x.t || x.u))}" loading="lazy" alt=""></div>`).join('')}</div>`;
   showView('p-exp', 'v-album');
 }
-function lbOpenAlbum(j) { lbOpen(curPro.albums[curAlbumIdx].photos, j); }
+function lbOpenAlbum(j) { lbOpen(curPro.albums[curAlbumIdx].photos, j, curPro.name); }
 function backToDetail() { showView('p-exp', 'v-detail'); }
 function copyLink() {
   const url = location.href.split('#')[0] + '#p=' + encodeURIComponent(curPro.id);
@@ -1254,8 +1259,9 @@ function locateMe() {
 }
 
 /* ══════════ LIGHTBOX ══════════ */
-let lbList = [], lbIdx = 0;
-function lbOpen(list, i = 0) {
+let lbList = [], lbIdx = 0, lbOwnerName = '';
+function lbOpen(list, i = 0, owner = '') {
+  lbOwnerName = owner || (curPro && curPro.name) || (myData && myData.name) || '';
   lbList = (list || []).filter(x => safeUrl(x.u)); if (!lbList.length) return;
   lbIdx = Math.min(i, lbList.length - 1); $('#lb').classList.add('on'); renderLb();
 }
@@ -1263,6 +1269,7 @@ function lbClose() { $('#lb').classList.remove('on'); $('#lb-img').src = ''; }
 function lbNav(d) { lbIdx = (lbIdx + d + lbList.length) % lbList.length; renderLb(); }
 function lbJump(i) { lbIdx = i; renderLb(); }
 function renderLb() {
+  if (lbOwnerName) $('#lb-wrap').dataset.wm = '@' + lbOwnerName; else delete $('#lb-wrap').dataset.wm;
   $('#lb-img').src = safeUrl(lbList[lbIdx].u);
   const multi = lbList.length > 1;
   $('#lb-cnt').textContent = multi ? `${lbIdx + 1} / ${lbList.length}` : '';
@@ -1579,7 +1586,7 @@ function renderAeGrid() {
   const ph = alDraft.photos, cover = (coverOf(alDraft) || {}).u;
   $('#ae-cnt').textContent = `${ph.length}/${MAX_PHOTOS}`;
   $('#ae-grid').innerHTML = ph.map((x, j) => `<div class="ed-ph${x.u === cover ? ' cover' : ''}">
-      <img src="${esc(safeUrl(x.t || x.u))}" alt="" onclick="lbOpen(alDraft.photos,${j})" style="cursor:zoom-in">
+      <img src="${esc(safeUrl(x.t || x.u))}" alt="" onclick="lbOpen(alDraft.photos,${j},myData.name)" style="cursor:zoom-in">
       <button class="b star" onclick="setCover(${j})" title="Ảnh bìa album"><i class="fa fa-star"></i></button>
       <button class="b sl${x.slide ? ' on' : ''}" onclick="toggleSlide(${j})" title="Ảnh hiện ở slide trang chủ"><i class="fa fa-play"></i></button>
       <button class="b del" onclick="delPhoto(${j})" title="Xóa"><i class="fa fa-xmark"></i></button></div>`).join('') +
@@ -1669,7 +1676,7 @@ function ssPool(p, full) {
   const all = (p.albums || []).flatMap(a => a.photos || []), fl = all.filter(x => x.slide);
   return (fl.length ? fl : all).map(x => safeUrl(full ? x.u : (x.t || x.u))).filter(Boolean);
 }
-const ssHtml = (p, full, cls) => `<div class="ss ${cls || ''}" data-id="${esc(p.id)}" data-full="${full ? 1 : 0}"><img class="on" alt=""><img alt=""></div>`;
+const ssHtml = (p, full, cls) => `<div class="ss ${cls || ''}" data-id="${esc(p.id)}" data-full="${full ? 1 : 0}" data-wm="@${esc(p.name)}"><img class="on" alt=""><img alt=""></div>`;
 function ssStart(root) {
   (root || document).querySelectorAll('.ss:not([data-run])').forEach(el => {
     el.dataset.run = 1; let last = '';
@@ -2111,6 +2118,11 @@ function remDel(id) {
   if (!zaloReady() || !me || !id) return;
   zaloAuthPost({ action: 'reminder_del', id }).catch(e => console.warn('reminder_del', e));
 }
+
+
+/* chặn chuột phải / kéo thả trên ảnh thợ (không áp dụng cho mã QR thanh toán) */
+document.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('.ss,.ph,#lb')) e.preventDefault(); });
+document.addEventListener('dragstart', e => { if (e.target.tagName === 'IMG' && e.target.closest('.ss,.ph,#lb')) e.preventDefault(); });
 
 /* ══════════ KHỞI ĐỘNG ══════════ */
 function onData(list) {
