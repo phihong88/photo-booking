@@ -747,9 +747,8 @@ a.btnp,a.btnl{text-decoration:none}
 <input type="file" id="file-ph" accept="image/*" multiple hidden onchange="onPhotoFiles(this)">
 
 <script>
-const ZALO_BOT_TOKEN = "3954393953813625843:ZgEXXZWmnVHxForZrBWfzDsUAVxwFgATOCiRwsPyHljLbLtPDeWrBplgZpOrPDtO";
 const ZALO_BOT_LINK  = "https://zalo.me/2144590182337444851";   // link chat với Bot Zalo của bạn
-const ZALO_API_BASE  = "https://bot-api.zaloplatforms.com";
+const ZALO_WORKER    = "https://viet-photo-bot.pr-hongvn.workers.dev";   // Cloudflare Worker cầu nối Zalo Bot
 /* ══════════════════════════════════════════════════════════════
    CẤU HÌNH — dán thông tin Firebase + ImgBB của bạn vào đây.
    Để trống apiKey → app chạy CHẾ ĐỘ DEMO (lưu trên trình duyệt).
@@ -863,6 +862,7 @@ if (!DEMO) {
   firebase.initializeApp(FIREBASE_CONFIG);
   const auth = firebase.auth(), db = firebase.firestore(), col = db.collection('photographers'), bcol = db.collection('bookings');
   Store = {
+    async idToken() { return auth.currentUser ? auth.currentUser.getIdToken() : ''; },
     listen(cb) {
       col.onSnapshot(s => cb(s.docs.map(d => ({ ...d.data(), id: d.id }))),
         e => { toast('Lỗi tải dữ liệu: ' + e.code, '#dc2626'); cb([]); });
@@ -910,6 +910,7 @@ if (!DEMO) {
     async adminSet(id, patch) { const all = load(); if (all[id]) Object.assign(all[id], patch); localStorage.setItem(DKEY, JSON.stringify(all)); emit(); },
     async getUser(uid) { return (JSON.parse(localStorage.getItem('BOOKTHO_DEMO_USERS') || '{}'))[uid] || null; },
     async saveUser(uid, u) { const a = JSON.parse(localStorage.getItem('BOOKTHO_DEMO_USERS') || '{}'); a[uid] = u; localStorage.setItem('BOOKTHO_DEMO_USERS', JSON.stringify(a)); },
+    async idToken() { return ''; },
     onAuth(cb) { authCb = cb; let u = null; try { u = JSON.parse(localStorage.getItem(DUSER)); } catch {} cb(u); },
     async login() { const u = { uid: 'demo_user', name: 'Thợ ảnh Demo', email: 'demo@gmail.com', photo: '' }; localStorage.setItem(DUSER, JSON.stringify(u)); authCb(u); },
     async logout() { localStorage.removeItem(DUSER); authCb(null); },
@@ -1385,7 +1386,7 @@ function fillForm() {
   $('#f-name').value = d.name || ''; $('#f-phone').value = d.phone || ''; $('#f-zalo').value = d.zalo || '';
   $('#f-fb').value = d.fb || ''; $('#f-email').value = d.email || ''; $('#f-addr').value = d.address || '';
   $('#f-price').value = d.price || ''; $('#f-bio').value = d.bio || ''; $('#f-visible').checked = d.visible !== false;
-  fillPay(); updZaloBtn(); updateAvPrev(); renderSvcs(); renderMyAlbums(); updateCoord(); calSel.me = null; calM.me = monthOf(todayStr()); renderMeCal(); updRestoreBtn();
+  fillPay(); updZaloBtn(); zaloRefresh(); updateAvPrev(); renderSvcs(); renderMyAlbums(); updateCoord(); calSel.me = null; calM.me = monthOf(todayStr()); renderMeCal(); updRestoreBtn();
 }
 function collectForm() {
   Object.assign(myData, {
@@ -1891,6 +1892,7 @@ async function proAct(id, st) {
       if (set.size) busy[b.date] = [...set]; else delete busy[b.date];
       await persist(); renderMeCal();
     }
+    if (st === 'confirmed') remSet({ ...b, status: 'confirmed' }); else if (st === 'cancelled') remDel(id);
     toast(st === 'confirmed' ? '✔ Đã chốt lịch — ngày được đánh dấu đỏ trên lịch' : 'Đã cập nhật', '#059669');
   } catch (e) { toast('Lỗi: ' + (e.code || e.message), '#dc2626'); }
 }
@@ -1938,7 +1940,7 @@ async function saveBkEdit() {
       try { await persist(); renderMeCal(); }
       catch (e) { myData.busy = prev; try { await Store.updBk(b.id, old); } catch {} throw e; }
     }
-    Object.assign(b, patch); renderBks(); closeBk();
+    Object.assign(b, patch); if (b.status === 'confirmed') remSet(b); renderBks(); closeBk();
     toast(nextBusy ? '✔ Đã sửa lịch — lịch chụp đã cập nhật' : '✔ Đã sửa lịch', '#059669');
   } catch (e) { toast('Lỗi: ' + (e.code || e.message), '#dc2626'); btn.disabled = false; }
 }
@@ -1960,7 +1962,7 @@ function renderBks() {
 async function delBk(id) {
   const b = proBks.find(x => x.id === id); if (!b) return;
   if (!confirm(b.status === 'confirmed' ? 'Xóa lịch đã chốt khỏi danh sách? Ngày trên lịch vẫn giữ nguyên trạng thái.' : 'Xóa lịch này khỏi danh sách?')) return;
-  try { await Store.delBk(id); toast('Đã xóa lịch', '#059669'); }
+  try { await Store.delBk(id); remDel(id); toast('Đã xóa lịch', '#059669'); }
   catch (e) { toast('Lỗi: ' + (e.code || e.message), '#dc2626'); }
 }
 async function delCancelled() {
@@ -2020,67 +2022,94 @@ async function cusCancel(id) {
   catch (e) { toast('Lỗi: ' + (e.code || e.message), '#dc2626'); }
 }
 
-/* ══════════ THÔNG BÁO ZALO BOT ══════════ */
-let zlCode = null, zlTimer = null, zlBusy = false, zlDeadline = 0;
-const zaloReady = () => ZALO_BOT_TOKEN && !/^DAN_/.test(ZALO_BOT_TOKEN);
+/* ══════════ THÔNG BÁO ZALO (qua Cloudflare Worker viet-photo-bot) ══════════ */
+let zlCode = null, zlTimer = null, zlBusy = false, zlDeadline = 0, zlConnected = false;
+const zaloReady = () => !!ZALO_WORKER;
+const zaloBase = () => ZALO_WORKER.replace(/\/+$/, '');
+async function zaloPost(body) {
+  const r = await fetch(zaloBase() + '/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return r.json().catch(() => ({}));
+}
+async function zaloAuthPost(body) {
+  const idToken = await Store.idToken();
+  if (!idToken) throw new Error('Cần đăng nhập Google để dùng Zalo');
+  return zaloPost({ ...body, idToken });
+}
+async function zaloStatus() {
+  const r = await fetch(`${zaloBase()}/?uid=${encodeURIComponent(me.uid)}`, { cache: 'no-store' });
+  const j = await r.json().catch(() => ({})); return !!j.connected;
+}
 function updZaloBtn() {
   const b = $('#btn-zalo'); if (!b) return;
-  const ok = !!(myData && myData.zalo_chat_id);
-  b.classList.toggle('ok', ok);
-  b.textContent = ok ? '✅ Đã kết nối thông báo Zalo' : '🔔 Kết nối thông báo Zalo khi có khách đặt lịch';
+  b.classList.toggle('ok', zlConnected);
+  b.textContent = zlConnected ? '✅ Đã kết nối thông báo Zalo' : '🔔 Kết nối thông báo Zalo khi có khách đặt lịch';
 }
-async function zaloSend(chatId, text) {
-  if (!chatId || !zaloReady()) return false;
-  try {
-    const r = await fetch(`${ZALO_API_BASE}/bot${ZALO_BOT_TOKEN}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: String(chatId), text }) });
-    const j = await r.json().catch(() => ({}));
-    if (!j.ok) console.warn('Zalo sendMessage', j);
-    return !!j.ok;
-  } catch (e) { console.warn('Zalo sendMessage', e); return false; }
+async function zaloRefresh() {
+  if (!zaloReady() || !me) { zlConnected = false; return updZaloBtn(); }
+  try { zlConnected = await zaloStatus(); } catch { zlConnected = false; }
+  updZaloBtn();
 }
 async function zaloCheck() {
-  if (zlBusy || !zlCode) return false; zlBusy = true;
-  try {
-    const r = await fetch(`${ZALO_API_BASE}/bot${ZALO_BOT_TOKEN}/getUpdates`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ timeout: 2 }) });
-    const j = await r.json();
-    if (!j.ok) { console.warn('Zalo getUpdates', j); return false; }
-    for (const u of [].concat(j.result || [])) {
-      const m = u.message || {}, text = String(m.text || '').toUpperCase(), cid = m.chat && m.chat.id;
-      if (cid && text.includes(zlCode)) { zlBusy = false; await zaloLinked(String(cid)); return true; }
-    }
-  } catch (e) { console.warn('Zalo getUpdates', e); }
+  if (zlBusy || !zlCode || !me) return false; zlBusy = true;
+  try { if (await zaloStatus()) { zlBusy = false; zaloLinked(); return true; } } catch (e) { console.warn('Zalo status', e); }
   zlBusy = false; return false;
 }
-async function zaloLinked(chatId) {
-  clearInterval(zlTimer); zlTimer = null; zlCode = null;
-  myData.zalo_chat_id = chatId; updZaloBtn();
-  try { collectForm(); await persist(); toast('✔ Đã kết nối thông báo Zalo', '#059669'); }
-  catch (e) { toast('Lỗi lưu: ' + (e.code || e.message), '#dc2626'); }
-  zaloSend(chatId, `✅ Đã liên kết thông báo Zalo với "${myData.name || (me && me.name) || 'tài khoản của bạn'}" trên VIỆT PHOTO BOOKING. Khi có khách đặt lịch, bạn sẽ nhận tin nhắn tại đây.`);
+function zaloLinked() {
+  clearInterval(zlTimer); zlTimer = null; zlCode = null; zlConnected = true; updZaloBtn();
+  try { closeBk(); } catch {}
+  toast('✔ Đã kết nối thông báo Zalo', '#059669');
 }
-function zaloConnect() {
-  if (!me || !myData) return;
-  if (!zaloReady()) return toast('Chưa khai báo ZALO_BOT_TOKEN trong file', '#dc2626');
-  if (/DAN_LINK/.test(ZALO_BOT_LINK)) return toast('Chưa khai báo ZALO_BOT_LINK trong file', '#dc2626');
-  if (myData.zalo_chat_id && !confirm('Liên kết lại với tài khoản Zalo khác?')) return;
-  zlCode = 'PB' + Math.random().toString(36).slice(2, 8).toUpperCase();
+const zaloHasLink = () => ZALO_BOT_LINK && !/DAN_LINK/.test(ZALO_BOT_LINK);
+function zaloCopy() {
   const cmd = '/start ' + zlCode;
-  try { navigator.clipboard.writeText(cmd); } catch {}
-  window.open(ZALO_BOT_LINK + (ZALO_BOT_LINK.includes('?') ? '&' : '?') + 'start=' + encodeURIComponent(zlCode), '_blank', 'noopener');
-  toast(`Gửi tin "${cmd}" cho Bot Zalo (đã sao chép sẵn)`, '#0068ff');
-  zlDeadline = Date.now() + 60000; clearInterval(zlTimer);
-  zlTimer = setInterval(() => {
-    if (Date.now() > zlDeadline) { clearInterval(zlTimer); zlTimer = null; zlCode = null; toast('Chưa nhận được tin nhắn — bấm nút để thử lại', '#d97706'); return; }
-    zaloCheck();
-  }, 3000);
+  const done = () => toast('Đã sao chép: ' + cmd, '#059669');
+  try { navigator.clipboard.writeText(cmd).then(done, () => zaloSelect()); } catch { zaloSelect(); }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && zlCode && Date.now() < zlDeadline) zaloCheck(); });
+function zaloSelect() { const e = $('#zl-cmd'); if (e) { e.select(); try { document.execCommand('copy'); } catch {} } }
+function zaloOpen() { window.open(ZALO_BOT_LINK, '_blank', 'noopener'); }
+function zaloStop() { clearInterval(zlTimer); zlTimer = null; zlCode = null; closeBk(); }
+async function zaloConnect() {
+  if (!me || !myData) return;
+  if (!zaloReady()) return toast('Chưa khai báo ZALO_WORKER trong file', '#dc2626');
+  const btn = $('#btn-zalo'); if (btn) btn.disabled = true;
+  try {
+    const j = await zaloAuthPost({ action: 'new_code' });
+    if (!j.ok || !j.code) throw new Error(j.error || 'Không lấy được mã kết nối');
+    zlCode = j.code;
+    const cmd = '/start ' + zlCode, watch = !zlConnected;
+    openBkM(`<div class="bk-hd"><b>${watch ? 'Kết nối thông báo Zalo' : 'Liên kết lại Zalo'}</b><button onclick="zaloStop()"><i class="fa fa-xmark"></i></button></div>
+      <div class="fg"><label>Gửi tin nhắn này cho Bot Zalo</label>
+        <input id="zl-cmd" readonly value="${cmd}" onclick="this.select()" style="font-size:18px;font-weight:800;text-align:center;letter-spacing:.5px"></div>
+      <div class="bk-a"><button class="btn" style="background:#0068ff;color:#fff" onclick="zaloCopy()">Sao chép</button>${zaloHasLink() ? '<button class="btn" style="background:#0068ff;color:#fff" onclick="zaloOpen()">Mở Bot Zalo</button>' : ''}</div>`);
+    zaloCopy();
+    clearInterval(zlTimer); zlTimer = null;
+    if (watch) {
+      zlDeadline = Date.now() + (j.ttl || 900) * 1000;
+      zlTimer = setInterval(() => {
+        if (Date.now() > zlDeadline) { clearInterval(zlTimer); zlTimer = null; zlCode = null; closeBk(); toast('Mã đã hết hạn — bấm nút để lấy mã mới', '#d97706'); return; }
+        zaloCheck();
+      }, 3000);
+    }
+  } catch (e) { toast('Lỗi Zalo: ' + (e.message || e), '#dc2626'); }
+  if (btn) btn.disabled = false;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && zlCode && Date.now() < zlDeadline && zlTimer) zaloCheck(); });
 function zaloNotify(b, p) {
-  if (!p || !p.zalo_chat_id) return;
+  if (!p || !p.id || !zaloReady()) return;
   const ph = digits(b.custPhone);
-  zaloSend(p.zalo_chat_id, ['🔔 KHÁCH ĐẶT LỊCH MỚI', `👤 Khách: ${b.custName}`, `📞 SĐT: ${b.custPhone} — chat nhanh: https://zalo.me/${ph}`,
+  const messageText = ['🔔 KHÁCH ĐẶT LỊCH MỚI', `👤 Khách: ${b.custName}`, `📞 SĐT: ${b.custPhone} — chat nhanh: https://zalo.me/${ph}`,
     `📷 Gói chụp: ${b.service || 'Chưa chọn'}`, `📅 Ngày giờ: ${dayLabel(b.date)} · ${slotTxt(b.slot)}`,
-    b.deposit ? `💰 Cọc: ${money(b.deposit)}` : '', b.note ? `📝 Ghi chú: ${b.note}` : ''].filter(Boolean).join('\n'));
+    b.deposit ? `💰 Cọc: ${money(b.deposit)}` : '', b.note ? `📝 Ghi chú: ${b.note}` : ''].filter(Boolean).join('\n');
+  zaloPost({ action: 'send_booking', photographerUid: p.id, messageText }).then(j => { if (j && j.ok === false) console.info('Zalo send_booking', j); }).catch(e => console.warn('Zalo send_booking', e));
+}
+/* nhắc lịch chụp trên Zalo (07:00 sáng và 18:00 hôm trước) — chỉ cho lịch đã chốt */
+function remSet(b) {
+  if (!zaloReady() || !me || !b) return;
+  zaloAuthPost({ action: 'reminder_set', booking: { id: b.id, date: b.date, slot: b.slot, custName: b.custName, custPhone: b.custPhone, service: b.service || '', pkg: '', note: b.note || '' } }).catch(e => console.warn('reminder_set', e));
+}
+function remDel(id) {
+  if (!zaloReady() || !me || !id) return;
+  zaloAuthPost({ action: 'reminder_del', id }).catch(e => console.warn('reminder_del', e));
 }
 
 /* ══════════ KHỞI ĐỘNG ══════════ */
